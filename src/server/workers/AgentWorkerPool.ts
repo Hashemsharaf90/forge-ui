@@ -350,7 +350,7 @@ export class AgentWorkerPool extends EventEmitter {
 
     this.startingWorkers.add(worker);
     try {
-      await worker.spawn();
+      await this.spawnWithTimeout(worker);
       if (this.isStopped()) {
         await worker.terminate();
         return;
@@ -363,6 +363,7 @@ export class AgentWorkerPool extends EventEmitter {
       logger.info(
         `[WorkerPool] Worker ${workerId} spawned (pid: ${worker.pid})`,
       );
+      this.dispatchTasks();
     } catch (error) {
       // shutdown() ended it on purpose.
       if (this.isStopped()) return;
@@ -370,6 +371,31 @@ export class AgentWorkerPool extends EventEmitter {
       logger.error(`[WorkerPool] Failed to spawn worker ${workerId}:`, error);
     } finally {
       this.startingWorkers.delete(worker);
+    }
+  }
+
+  private async spawnWithTimeout(worker: AgentWorker): Promise<void> {
+    const timeout = this.config.workerStartTimeout;
+    if (!timeout || timeout <= 0) {
+      await worker.spawn();
+      return;
+    }
+
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([
+        worker.spawn(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            void worker.terminate().catch(() => {});
+            reject(
+              new Error(`Worker ${worker.id} start timed out after ${timeout}ms`),
+            );
+          }, timeout);
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }
 
